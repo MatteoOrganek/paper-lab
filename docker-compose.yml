@@ -1,0 +1,107 @@
+services:
+  data-updater:
+    build: .
+    command:
+      - python
+      - data_updater.py
+      - --mode
+      - daemon
+      - --output
+      - /data/prices.csv
+    volumes:
+      - ./data:/data
+    networks:
+      - default
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "from pathlib import Path; import time,sys; p=Path('/data/prices.csv'); sys.exit(0 if p.is_file() and time.time()-p.stat().st_mtime<432000 else 1)"
+      interval: 30m
+      timeout: 5s
+      retries: 3
+      start_period: 1m
+  scheduler:
+    build: .
+    command:
+      - python
+      - scheduler_daemon.py
+      - --mode
+      - daemon
+      - --session
+      - close
+      - --close-offset-minutes
+      - "60"
+      - --prices-file
+      - /data/prices.csv
+      - --strategies-dir
+      - /data/strategies
+      - --runs-dir
+      - /runs
+      - --state-db
+      - /data/paper_state.sqlite
+      - --export-dir
+      - /data/exports
+      - --fee-bps
+      - "1"
+      - --slippage-bps
+      - "4"
+      - --cash-ticker
+      - BIL
+    volumes:
+      - ./data:/data
+      - ./runs:/runs
+    networks:
+      - offline
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import json,glob,datetime,os; p=max(glob.glob('/runs/scheduler_status_*.json'),key=os.path.getmtime,default=''); d=json.load(open(p)) if p else {}; t=d.get('finished_at'); fresh=t and (datetime.datetime.now(datetime.timezone.utc)-datetime.datetime.fromisoformat(t.replace('Z','+00:00'))).total_seconds()<432000; raise SystemExit(0 if fresh and d.get('state')!='failed' else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  dashboard:
+    build: .
+    command:
+      - python
+      - dashboard_app.py
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - --runs-dir
+      - /runs
+      - --state-db
+      - /data/paper_state.sqlite
+      - --prices-file
+      - /data/prices.csv
+    ports:
+      - "${DASHBOARD_BIND:-127.0.0.1}:8080:8080"
+    volumes:
+      - ./data:/data
+      - ./runs:/runs:ro
+    networks:
+      - default
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3).read(1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+networks:
+  default: {}
+  offline:
+    internal: true
